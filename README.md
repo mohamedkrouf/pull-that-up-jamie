@@ -8,10 +8,10 @@ The project's goal is to design and implement two distinct Information Retrieval
 
 The system uses a client-server architecture:
 
-  * **Backend (Python):** Handles data preparation and index creation.
-  * **Frontend (React/Vite):** Provides the user interface and runs the search logic.
+  * **Backend (Node.js + PostgreSQL/pgvector):** stores the transcript chunks and their embeddings, and runs every search query.
+  * **Frontend (React/Vite):** provides the user interface and calls the search API.
 
-> **⚠️ Important Data Notice:** To maintain a lightweight repository, the processed search index files (`boolean_index.json` and `vector_data.json`) are **not included** in this repo. You must generate them locally by running the included Python script before launching the app. See the **Installation Instructions** below.
+> **Data:** the transcripts in `raw_data/*.txt` (about 4 MB) are loaded into Postgres by `npm run ingest` (or automatically on first start). Nothing large is ever sent to the browser, so the app works on any host that can run a container and a Postgres database.
 
 ## 🎯 Chosen IR Models and Justification
 
@@ -19,69 +19,75 @@ The search engine implements two distinct models, offering the user a choice bet
 
 | Model | Implementation | Justification and Role |
 | :--- | :--- | :--- |
-| **1. Boolean Model** | **Strict Inverted Index.** Search is based on the presence/absence of keywords (uses a simple **OR** logic in the current implementation). | **Precision.** Ideal for searches based on exact terms (e.g., *Elon Musk* or *DMT*). |
+| **1. Boolean Model** | **Strict Inverted Index** (a Postgres GIN full-text index). Search is based on the presence/absence of keywords (uses a simple **OR** logic in the current implementation). | **Precision.** Ideal for searches based on exact terms (e.g., *Elon Musk* or *DMT*). |
 | **2. Vectorial Model** | **Dual Implementation (TF-IDF and Cosine Similarity).** | **Semantic Relevance.** Ideal for natural language queries (e.g., *What are the ethical concerns of developing AI?*). |
-| **→ TF-IDF (Weighting)** | Term Frequency-Inverse Document Frequency (TF-IDF) weights are calculated on the fly in the frontend. | Simple VSM representation, emphasizing the importance of rare terms. |
-| **→ Cosine Similarity** | Uses **Sentence Embeddings** pre-calculated by the `all-MiniLM-L6-v2` model (via Python). Cosine similarity is computed in the frontend between the query vector and the document vectors. | Advanced VSM representation, capturing the true **semantic meaning** of the text. |
+| **→ TF-IDF (Weighting)** | Term Frequency-Inverse Document Frequency (TF-IDF) weights are computed in SQL from Postgres' full-text index (same formula as before: `tf * ln(N / df)`). | Simple VSM representation, emphasizing the importance of rare terms. |
+| **→ Cosine Similarity** | Chunk embeddings from `all-MiniLM-L6-v2` are stored in **pgvector**. The query is embedded with the same model on the server and compared with cosine distance. | Advanced VSM representation, capturing the true **semantic meaning** of the text. |
 
 ## 🛠️ Architecture and Technologies
 
 | Component | Technology(s) | Role |
 | :--- | :--- | :--- |
-| **Indexing / Data Preparation** | Python, `SentenceTransformer` (`all-MiniLM-L6-v2` model) | The `preprocess.py` script segments transcripts into **chunks of 3 lines**, creates the Boolean Index (`boolean_index.json`), and pre-calculates Sentence Embeddings for the Vectorial Index (`vector_data.json`). |
-| **User Interface** | React 18 (Vite), JavaScript | Manages the display, user interaction, and executes search logic by loading and querying the static indices. |
-| **Data Storage** | Static JSON files | Indices are stored in the `/public/data` folder for direct access by the React application without a separate server API. |
+| **Database** | PostgreSQL 16 + `pgvector` | One `chunks` table: text, video id, timestamp, a 384-dim embedding, and a generated full-text index. |
+| **Ingestion** | Node.js, `@xenova/transformers` (`all-MiniLM-L6-v2`) | `server/ingest.js` splits each transcript into **chunks of 3 lines**, embeds them, and loads them into Postgres. Safe to re-run: episodes already loaded are skipped (`--force` reloads them). |
+| **API** | Node.js, Express | `GET /api/search?q=...&mode=boolean\|tfidf\|cosine&limit=50&offset=0` and `GET /api/health`. Also serves the built frontend. |
+| **User Interface** | React (Vite) | Display and interaction. |
+| **Packaging** | Docker, Docker Compose, Terraform | One image runs the app; Compose runs it locally; Terraform deploys it to Render. |
 
 ## ⚙️ Installation Instructions
 
-This guide assumes you have **Python (3.8+)** and **Node.js (18+)** installed.
+### Option A - Docker (easiest)
 
-### Step 1: Backend Setup & Index Generation (Crucial)
+Requires Docker only.
 
-Since the index files are too large for GitHub, you **must** run the preprocessing script first to generate the necessary data for the search engine.
+```bash
+git clone https://github.com/mohamedkrouf/pull-that-up-jamie.git
+cd pull-that-up-jamie
+docker compose up --build
+```
 
-1.  **Clone the Repository:**
+Open <http://localhost:3000>. On first start the transcripts are loaded into Postgres in the background; check progress with `curl localhost:3000/api/health` (`ingest.running` becomes `false` when it is done, `chunks` is the row count).
 
-    ```bash
-    git clone [YOUR_REPO_URL]
-    cd joerogan-search-engine
-    ```
+Useful commands:
 
-2.  **Verify Directory Structure:**
-    Ensure you have a `raw_data` folder containing your transcript text files (`.txt`).
-    *(If the folder is empty, place your transcript files there. They must follow the format: Title on line 2, URL on line 3, followed by timestamped text).*
+```bash
+docker compose run --rm app node server/ingest.js --force   # reload every episode
+docker compose down            # stop (data is kept)
+docker compose down -v         # stop and delete the database volume
+```
 
-3.  **Install Python Dependencies:**
+### Option B - Local development (hot reload)
 
-    ```bash
-    pip install -r requirements.txt
-    ```
+Requires Node.js 20.19+ (22 recommended) and Docker (only for the database).
 
+```bash
+docker compose up -d db        # Postgres + pgvector on localhost:5432
+npm install
+npm run ingest                 # first run also downloads the embedding model into .model-cache/
+npm run dev:server             # API on http://localhost:3000
+npm run dev                    # frontend on http://localhost:5173 (proxies /api to :3000)
+```
 
-4.  **Run the Preprocessing Script:**
-    This step generates `boolean_index.json` and `vector_data.json`.
+## 🚀 Deploy to Render with Terraform
 
-    ```bash
-    python preprocess.py
-    ```
+Render builds the `Dockerfile` from your GitHub repo and provisions a managed Postgres with pgvector. Cost at the defaults is roughly a **Starter web service plus a Basic-256mb database** (check [render.com/pricing](https://render.com/pricing)).
 
-    ✅ *Wait for the success message: "Preprocessing done."*
+```bash
+export RENDER_API_KEY="rnd_..."        # Render dashboard -> Account Settings -> API Keys
+export RENDER_OWNER_ID="usr-..."       # or tea-... for a team workspace
 
-### Step 2: Frontend Launch (Web Application)
+cd terraform
+terraform init
+terraform apply
+```
 
-1.  **Install Node.js Dependencies (within the project root):**
+When the build finishes, `terraform output app_url` prints the address. The first boot loads the transcripts into the database automatically (watch `<app_url>/api/health`).
 
-    ```bash
-    npm install
-    ```
-
-2.  **Start the React Application:**
-
-    ```bash
-    npm run dev
-    ```
-
-3.  Open your browser to the address provided (usually `http://localhost:5173`) to acces+-s the search engine.
+* **Region:** defaults to `frankfurt`; the web service and database must share a region.
+* **Free tier:** the Terraform provider has no free web-service plan. A free Postgres (`-var db_plan=free`) works but is deleted by Render after ~30 days.
+* **Run ingestion from your computer instead** (faster, and avoids a 512 MB instance doing the embedding): allow your IP with `-var 'db_allowed_cidrs=["YOUR.IP/32"]'`, then
+  `DATABASE_URL="$(terraform output -raw database_external_url)" DATABASE_SSL=true npm run ingest`
+* Terraform state contains database credentials. It is git-ignored; do not commit it.
 
 ## 🧭 Usage Guide with Examples
 
