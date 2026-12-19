@@ -1,0 +1,15 @@
+node_modules
+dist
+.git
+.github
+.env
+.env.*
+!.env.example
+.model-cache
+public/data
+terraform
+*.png
+*.md
+Dockerfile
+docker-compose.yml
+.dockerignore
