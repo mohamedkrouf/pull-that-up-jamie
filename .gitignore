@@ -31,3 +31,14 @@ env
 
 # boolean and vectoriel generator outputs
 public/data/
+
+# Local env / model cache
+.env
+.model-cache
+
+# Terraform (state contains database credentials - never commit it)
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/*.tfvars
+!terraform/terraform.tfvars.example

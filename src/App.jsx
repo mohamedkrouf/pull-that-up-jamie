@@ -1,183 +1,66 @@
-import { useEffect, useState, useRef } from "react";
+import { useRef, useState } from "react";
 import "./App.css";
+
+const PAGE_SIZE = 50;
+const MAX_COSINE_RESULTS = 200; // beyond this, nearest-neighbour results are mostly noise
 
 function App() {
   const [query, setQuery] = useState("");
   const [model, setModel] = useState("boolean");
   const [vectorMethod, setVectorMethod] = useState("tfidf");
   const [results, setResults] = useState([]);
-  const [booleanIndex, setBooleanIndex] = useState({});
-  const [vectorData, setVectorData] = useState([]);
-  const [documentFrequency, setDocumentFrequency] = useState({});
+  const [total, setTotal] = useState(null); // null for cosine (no meaningful total)
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [searched, setSearched] = useState(null); // { q, mode } of the last search
   const inputRef = useRef(null);
+  const requestId = useRef(0); // ignore responses that arrive after a newer search
 
-  useEffect(() => {
-    fetch("/data/boolean_index.json")
-      .then(res => res.json())
-      .then(setBooleanIndex)
-      .catch(e => console.error("Error loading boolean index:", e));
+  // The UI has two dropdowns; the API has one "mode": boolean | tfidf | cosine
+  const mode = model === "boolean" ? "boolean" : vectorMethod;
 
-    fetch("/data/vector_data.json")
-      .then(res => res.json())
-      .then(data => {
-        setVectorData(data);
-        // Calculate document frequency for TF-IDF
-        const df = {};
-        data.forEach(doc => {
-          const words = new Set(doc.info.text.toLowerCase().split(/\s+/));
-          words.forEach(word => {
-            df[word] = (df[word] || 0) + 1;
-          });
-        });
-        setDocumentFrequency(df);
-      })
-      .catch(e => console.error("Error loading vector data:", e));
-  }, []);
-
-  const cosineSimilarity = (a, b) => {
-    let dot = 0, ma = 0, mb = 0;
-    for (let i = 0; i < a.length; i++) {
-      dot += a[i] * b[i];
-      ma += a[i] * a[i];
-      mb += b[i] * b[i];
-    }
-    return dot / (Math.sqrt(ma) * Math.sqrt(mb));
-  };
-
-  const getQueryEmbedding = (queryText) => {
-    // Simple bag-of-words embedding: count word frequencies
-    const words = queryText.toLowerCase().split(/\s+/);
-    const embedding = {};
-    words.forEach(word => {
-      embedding[word] = (embedding[word] || 0) + 1;
-    });
-    return embedding;
-  };
-
-  const convertEmbeddingToVector = (embedding, vocabularyMap) => {
-    const vector = new Array(Object.keys(vocabularyMap).length).fill(0);
-    Object.keys(embedding).forEach(word => {
-      if (word in vocabularyMap) {
-        vector[vocabularyMap[word]] = embedding[word];
+  const runSearch = async (q, searchMode, offset) => {
+    const id = ++requestId.current;
+    setLoading(true);
+    setError("");
+    try {
+      const params = new URLSearchParams({ q, mode: searchMode, limit: PAGE_SIZE, offset });
+      const res = await fetch(`/api/search?${params}`);
+      if (!res.ok) {
+        throw new Error(
+          res.status === 429
+            ? "Too many searches - wait a moment and try again."
+            : "Search failed. Please try again."
+        );
       }
-    });
-    return vector;
-  };
+      const data = await res.json();
+      if (id !== requestId.current) return;
 
-  const calculateTFIDF = (doc, queryWords) => {
-    let score = 0;
-    const docWords = doc.info.text.toLowerCase().split(/\s+/);
-    const totalDocs = vectorData.length;
-
-    queryWords.forEach(queryWord => {
-      // Term Frequency: count occurrences in document
-      const tf = docWords.filter(w => w === queryWord).length / docWords.length;
-      
-      // Inverse Document Frequency
-      const docsWithWord = documentFrequency[queryWord] || 1;
-      const idf = Math.log(totalDocs / docsWithWord);
-      
-      // TF-IDF score
-      score += tf * idf;
-    });
-
-    return score;
+      setResults(prev => (offset === 0 ? data.results : [...prev, ...data.results]));
+      setTotal(data.total);
+      const loaded = offset + data.results.length;
+      const limit = searchMode === "cosine" ? MAX_COSINE_RESULTS : data.total ?? 0;
+      setHasMore(data.results.length === PAGE_SIZE && loaded < limit);
+    } catch (e) {
+      if (id === requestId.current) setError(e.message);
+    } finally {
+      if (id === requestId.current) setLoading(false);
+    }
   };
 
   const handleSearch = () => {
-    if (!query) return;
-
-    if (!vectorData || vectorData.length === 0) {
-      console.warn("vectorData not loaded yet");
-      return;
-    }
-
-    if (model === "boolean") {
-      const words = query.toLowerCase().split(" ");
-      const ids = new Set();
-
-      words.forEach(w => {
-        if (booleanIndex[w]) {
-          booleanIndex[w].forEach(id => ids.add(id));
-        }
-      });
-
-      const hits = vectorData
-        .filter(v => ids.has(v.info.id))
-        .map(v => v.info);
-
-      setResults(hits);
-    }
-
-    if (model === "vector") {
-      const queryWords = query.toLowerCase().split(/\s+/).filter(w => w.length > 0);
-
-      let scored;
-
-      if (vectorMethod === "tfidf") {
-        // TF-IDF scoring
-        scored = vectorData.map(v => ({
-          ...v.info,
-          score: calculateTFIDF(v, queryWords)
-        }));
-      } else if (vectorMethod === "cosine") {
-        // Real cosine similarity with embeddings
-        // Create vocabulary map from all embeddings
-        const queryEmbedding = getQueryEmbedding(query);
-        
-        // Build vocabulary from all documents
-        const vocabulary = {};
-        let vocabIndex = 0;
-        vectorData.forEach(doc => {
-          doc.embedding.forEach((_, idx) => {
-            if (!(idx in vocabulary)) {
-              vocabulary[idx] = vocabIndex++;
-            }
-          });
-        });
-
-        // Convert query to vector using document vocabulary
-        const queryVector = new Array(vectorData[0]?.embedding.length || 0).fill(0);
-        queryWords.forEach(word => {
-          // Find which documents contain this word and use those embedding indices
-          vectorData.forEach((doc, docIdx) => {
-            if (doc.info.text.toLowerCase().includes(word)) {
-              // Boost the query vector based on word importance
-              for (let i = 0; i < doc.embedding.length; i++) {
-                queryVector[i] += doc.embedding[i] * 0.1;
-              }
-            }
-          });
-        });
-
-        // Normalize query vector
-        let queryMag = Math.sqrt(queryVector.reduce((sum, val) => sum + val * val, 0));
-        if (queryMag > 0) {
-          for (let i = 0; i < queryVector.length; i++) {
-            queryVector[i] /= queryMag;
-          }
-        }
-
-        // Calculate cosine similarity with each document
-        scored = vectorData.map(v => {
-          const similarity = cosineSimilarity(queryVector, v.embedding);
-          return {
-            ...v.info,
-            score: similarity
-          };
-        });
-      }
-
-      scored.sort((a, b) => b.score - a.score);
-      // Only show results that have a positive score
-      setResults(scored.filter(r => r.score > 0));
-    }
-
-    // Focus back to search input
-    if (inputRef.current) {
-      inputRef.current.focus();
-    }
+    const q = query.trim();
+    if (!q) return;
+    setSearched({ q, mode });
+    setResults([]);
+    setTotal(null);
+    setHasMore(false);
+    runSearch(q, mode, 0);
+    inputRef.current?.focus();
   };
+
+  const loadMore = () => runSearch(searched.q, searched.mode, results.length);
 
   return (
       <div className="app">
@@ -221,8 +104,17 @@ function App() {
         <button onClick={handleSearch} className="arrow-btn">→</button>
       </div>
 
+      {error && <p className="status error">{error}</p>}
+      {loading && results.length === 0 && <p className="status">Searching…</p>}
+      {!loading && !error && searched && results.length === 0 && (
+        <p className="status">No results for “{searched.q}”.</p>
+      )}
       {results.length > 0 && (
-        <p className="result-count">Found {results.length} result{results.length !== 1 ? 's' : ''}</p>
+        <p className="result-count">
+          {total === null
+            ? `Top ${results.length} closest matches`
+            : `Found ${total} result${total !== 1 ? "s" : ""}${total > results.length ? ` (showing ${results.length})` : ""}`}
+        </p>
       )}
 
 
@@ -257,6 +149,12 @@ function App() {
           </div>
         ))}
       </div>
+
+      {hasMore && (
+        <button className="load-more" onClick={loadMore} disabled={loading}>
+          {loading ? "Loading…" : "Show more"}
+        </button>
+      )}
     </div>
   );
 }

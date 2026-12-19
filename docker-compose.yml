@@ -1,0 +1,35 @@
+# Local stack:  docker compose up --build   ->  http://localhost:3000
+services:
+  db:
+    image: pgvector/pgvector:pg16   # Postgres 16 with the pgvector extension preinstalled
+    environment:
+      POSTGRES_USER: jamie
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jamie}
+      POSTGRES_DB: jamie
+    ports:
+      - "127.0.0.1:5432:5432"       # localhost only; handy for psql / `npm run dev:server`
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jamie -d jamie"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: .
+    image: pull-that-up-jamie:local
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://jamie:${POSTGRES_PASSWORD:-jamie}@db:5432/jamie
+      # On first start, load the transcripts into Postgres in the background.
+      # Episodes that are already loaded are skipped, so this is safe to leave on.
+      INGEST_ON_START: "true"
+    ports:
+      - "3000:3000"
+
+volumes:
+  pgdata:

@@ -1,0 +1,8 @@
+# cp terraform.tfvars.example terraform.tfvars   (terraform.tfvars is git-ignored)
+
+# region     = "frankfurt"
+# web_plan   = "starter"
+# db_plan    = "basic_256mb"
+
+# Only if you want to run `npm run ingest` from your own computer against the Render database:
+# db_allowed_cidrs = ["YOUR.PUBLIC.IP.ADDRESS/32"]
